@@ -1,0 +1,112 @@
+{
+  "id": "wf-cross-protocol",
+  "name": "05_3プロトコル横断レポート",
+  "description": "MCP(ナレッジ) と REST API(実データ) を並列取得し、LLMで統合、A2Aでリスク評価、スコアで分岐して最終レポートを組み立てる総合ケース。",
+  "mode": "sequential",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "topic": { "type": "string", "description": "レポート主題", "default": "在庫連携の自動化" },
+      "category": { "type": "string", "description": "対象カテゴリ", "default": "parts" }
+    }
+  },
+  "vars": { "作成者": "AI Orchestration Lab" },
+  "steps": [
+    {
+      "id": "collect",
+      "type": "parallel",
+      "name": "ナレッジと実データを並列取得",
+      "with": {
+        "branches": [
+          [
+            {
+              "id": "kb",
+              "type": "mcp",
+              "connector": "mcp-demo-stdio",
+              "with": { "tool": "kb.search", "arguments": { "query": "${{ input.topic }} 連携", "limit": 3 } }
+            }
+          ],
+          [
+            {
+              "id": "inventory",
+              "type": "api",
+              "connector": "api-demo",
+              "with": { "operation": "listProducts", "input": { "category": "${{ input.category }}", "limit": 5 } }
+            },
+            {
+              "id": "stats",
+              "type": "api",
+              "connector": "api-demo",
+              "with": { "operation": "getStats", "input": {} }
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "id": "draft",
+      "type": "llm",
+      "name": "取得内容をLLMで統合",
+      "connector": "llm-local",
+      "with": {
+        "system": "あなたは社内向けレポートの作成者です。与えられた素材だけを根拠に、簡潔な日本語で書いてください。",
+        "prompt": "主題: ${{ input.topic }}\n\n[ナレッジ]\n${{ steps.kb.output.text }}\n\n[在庫データ]\n${{ steps.inventory.output.data | json }}\n\n[集計]\n${{ steps.stats.output.data | json }}\n\n上記をもとに、現状・課題・推奨対応の3点でレポートを書いてください。"
+      }
+    },
+    {
+      "id": "risk",
+      "type": "a2a",
+      "name": "レポート内容のリスク評価をA2Aへ委譲",
+      "connector": "a2a-demo",
+      "with": { "skill": "risk-assess", "text": "${{ steps.draft.output.text }}" }
+    },
+    {
+      "id": "gate",
+      "type": "branch",
+      "name": "リスクスコアで公開可否を判定",
+      "with": {
+        "cases": [{ "when": "steps.risk.output.data.score >= 0.5", "goto": "review" }],
+        "default": "publish"
+      }
+    },
+    {
+      "id": "publish",
+      "type": "transform",
+      "with": { "value": { "状態": "公開可", "条件": "リスク低" } }
+    },
+    { "id": "endPublish", "type": "branch", "with": { "cases": [{ "when": "true", "goto": "assemble" }] } },
+    {
+      "id": "review",
+      "type": "a2a",
+      "name": "要レビュー時は要約を添付",
+      "connector": "a2a-demo",
+      "with": { "skill": "summarize", "text": "${{ steps.draft.output.text }}", "data": { "maxSentences": 2 } }
+    },
+    {
+      "id": "assemble",
+      "type": "transform",
+      "name": "最終レポートを組み立て",
+      "with": {
+        "value": {
+          "主題": "${{ input.topic }}",
+          "作成者": "${{ vars.作成者 }}",
+          "実行ID": "${{ run.id }}",
+          "本文": "${{ steps.draft.output.text }}",
+          "リスク": "${{ steps.risk.output.data }}",
+          "欠品SKU": "${{ steps.stats.output.data.products.outOfStock }}",
+          "判定": "${{ steps.publish.output.data.状態 | default:要レビュー }}"
+        }
+      }
+    },
+    {
+      "id": "verify",
+      "type": "assert",
+      "with": { "condition": "steps.assemble.output.data.本文 != ''", "message": "レポート本文が空です" }
+    }
+  ],
+  "output": "${{ steps.assemble.output.data }}",
+  "expose": {
+    "a2a": { "skillId": "cross-protocol-report", "tags": ["report", "orchestration"], "examples": ["在庫連携の自動化についてレポートして"] },
+    "mcp": { "toolName": "cross_protocol_report" }
+  }
+}

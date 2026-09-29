@@ -1,0 +1,84 @@
+{
+  "id": "wf-a2a-delegation",
+  "name": "03_A2Aタスク委譲",
+  "description": "A2Aエージェントへ翻訳・要約・リスク評価を委譲し、リスクスコアで経路を分ける。ストリーミングとポーリングの双方を1runで確認する。",
+  "mode": "sequential",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string",
+        "description": "評価対象の作業手順",
+        "default": "本番環境のデータベースへ直接更新をかけ、個人情報を一括で削除する手順"
+      }
+    }
+  },
+  "steps": [
+    {
+      "id": "parallelTasks",
+      "type": "parallel",
+      "name": "翻訳と要約を同時に委譲",
+      "with": {
+        "branches": [
+          [{ "id": "translate", "type": "a2a", "connector": "a2a-demo", "with": { "skill": "translate-ja-en", "text": "${{ input.text }}" } }],
+          [{ "id": "summary", "type": "a2a", "connector": "a2a-demo", "with": { "skill": "summarize", "text": "${{ input.text }}", "data": { "maxSentences": 1 } } }]
+        ]
+      }
+    },
+    {
+      "id": "risk",
+      "type": "a2a",
+      "name": "リスク評価を委譲",
+      "connector": "a2a-demo",
+      "with": { "skill": "risk-assess", "text": "${{ input.text }}" }
+    },
+    {
+      "id": "route",
+      "type": "branch",
+      "name": "リスクレベルで分岐",
+      "with": {
+        "cases": [
+          { "when": "steps.risk.output.data.score >= 0.7", "goto": "highRisk" },
+          { "when": "steps.risk.output.data.score >= 0.4", "goto": "mediumRisk" }
+        ],
+        "default": "lowRisk"
+      }
+    },
+    {
+      "id": "lowRisk",
+      "type": "transform",
+      "with": { "value": { "判定": "通常承認", "追加対応": [] } }
+    },
+    { "id": "e1", "type": "branch", "with": { "cases": [{ "when": "true", "goto": "__end__" }] } },
+    {
+      "id": "mediumRisk",
+      "type": "transform",
+      "with": { "value": { "判定": "上長承認", "追加対応": ["作業前バックアップ"] } }
+    },
+    { "id": "e2", "type": "branch", "with": { "cases": [{ "when": "true", "goto": "__end__" }] } },
+    {
+      "id": "highRisk",
+      "type": "a2a",
+      "name": "高リスク時は詳細レポートをストリーミング生成",
+      "connector": "a2a-demo",
+      "with": { "skill": "slow-report", "text": "${{ input.text }}", "stream": true }
+    },
+    {
+      "id": "highRiskDecision",
+      "type": "transform",
+      "with": {
+        "value": {
+          "判定": "作業差し戻し",
+          "追加対応": ["リスク説明会", "作業前バックアップ", "ロールバック手順の事前確認"],
+          "レポート": "${{ steps.highRisk.output.text }}"
+        }
+      }
+    }
+  ],
+  "output": {
+    "英訳": "${{ steps.translate.output.text }}",
+    "要約": "${{ steps.summary.output.text }}",
+    "リスク": "${{ steps.risk.output.data }}",
+    "判定": "${{ steps.highRiskDecision.output.data | default:未実行 }}"
+  }
+}

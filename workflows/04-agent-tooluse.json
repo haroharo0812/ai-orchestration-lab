@@ -1,0 +1,52 @@
+{
+  "id": "wf-agent-tooluse",
+  "name": "04_エージェント自律ツール利用",
+  "description": "LLMに MCP / A2A / REST API の能力をまとめてツールとして渡し、モデル自身に選択・実行させる。どのツールがどう選ばれたかを記録する。",
+  "mode": "sequential",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "question": {
+        "type": "string",
+        "description": "エージェントへの依頼",
+        "default": "sensor カテゴリの在庫状況を調べ、欠品があれば発注リードタイムを添えて報告してください"
+      },
+      "llm": { "type": "string", "description": "使用する LLM コネクタ ID", "default": "llm-local" }
+    }
+  },
+  "steps": [
+    {
+      "id": "agent",
+      "type": "agent",
+      "name": "全連携先をツールとして渡す",
+      "connector": "llm-local",
+      "with": {
+        "prompt": "${{ input.question }}",
+        "system": "あなたは社内の連携検証エージェントです。提供されたツール (MCPツール / A2Aスキル / REST API操作) を必要に応じて使い、根拠となる取得結果を示しながら日本語で回答してください。",
+        "maxIterations": 4,
+        "tools": [
+          { "connectorKind": "mcp" },
+          { "connectorKind": "api" },
+          { "connectorKind": "a2a" }
+        ]
+      }
+    },
+    {
+      "id": "record",
+      "type": "transform",
+      "name": "ツール選択の記録を整形",
+      "with": {
+        "value": {
+          "利用可能ツール数": "${{ steps.agent.output.meta.availableTools | length }}",
+          "反復回数": "${{ steps.agent.output.meta.iterations }}",
+          "終了理由": "${{ steps.agent.output.meta.finishReason }}",
+          "呼び出し履歴": "${{ steps.agent.output.meta.toolInvocations }}"
+        }
+      }
+    }
+  ],
+  "output": {
+    "回答": "${{ steps.agent.output.text }}",
+    "実行記録": "${{ steps.record.output.data }}"
+  }
+}

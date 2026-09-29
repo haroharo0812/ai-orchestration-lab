@@ -1,0 +1,71 @@
+{
+  "id": "wf-mcp-basic",
+  "name": "01_MCPツール基本",
+  "description": "MCPサーバのツールを直接呼び、結果に応じて分岐する最小構成。stdio と HTTP の両トランスポートを1つのrunで比較する。",
+  "mode": "sequential",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "expression": { "type": "string", "description": "評価する数式", "default": "12 * (3 + 4) - 5" },
+      "keyword": { "type": "string", "description": "ナレッジ検索語", "default": "MCP" }
+    }
+  },
+  "steps": [
+    {
+      "id": "calc",
+      "type": "mcp",
+      "name": "stdio経由で計算",
+      "connector": "mcp-demo-stdio",
+      "with": { "tool": "calc.evaluate", "arguments": { "expression": "${{ input.expression }}" } }
+    },
+    {
+      "id": "calcHttp",
+      "type": "mcp",
+      "name": "HTTP経由で同じ計算",
+      "connector": "mcp-demo-http",
+      "continueOnError": true,
+      "with": { "tool": "calc.evaluate", "arguments": { "expression": "${{ input.expression }}" } }
+    },
+    {
+      "id": "search",
+      "type": "mcp",
+      "name": "ナレッジ検索",
+      "connector": "mcp-demo-stdio",
+      "with": { "tool": "kb.search", "arguments": { "query": "${{ input.keyword }}", "limit": 2 } }
+    },
+    {
+      "id": "route",
+      "type": "branch",
+      "name": "検索ヒット有無で分岐",
+      "with": {
+        "cases": [{ "when": "steps.search.output.data.count >= 1", "goto": "summarize" }],
+        "default": "noHit"
+      }
+    },
+    {
+      "id": "noHit",
+      "type": "transform",
+      "with": { "value": { "summary": "該当ナレッジなし", "hit": false } }
+    },
+    { "id": "toEnd", "type": "branch", "with": { "cases": [{ "when": "true", "goto": "__end__" }] } },
+    {
+      "id": "summarize",
+      "type": "mcp",
+      "name": "検索結果を要約",
+      "connector": "mcp-demo-stdio",
+      "with": { "tool": "text.summarize", "arguments": { "text": "${{ steps.search.output.text }}", "maxSentences": 2 } }
+    },
+    {
+      "id": "verify",
+      "type": "assert",
+      "with": { "condition": "steps.calc.output.data.value == 79", "message": "既定式の計算結果が想定と異なります" },
+      "when": "input.expression == '12 * (3 + 4) - 5'"
+    }
+  ],
+  "output": {
+    "計算_stdio": "${{ steps.calc.output.data }}",
+    "計算_http": "${{ steps.calcHttp.output.data }}",
+    "検索件数": "${{ steps.search.output.data.count }}",
+    "要約": "${{ steps.summarize.output.text }}"
+  }
+}

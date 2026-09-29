@@ -1,0 +1,92 @@
+{
+  "id": "wf-api-openapi",
+  "name": "02_REST API連携",
+  "description": "OpenAPIから取り込んだoperationを呼び、SKUごとの在庫をforeachで照会する。受注登録は continueOnError を付け、在庫不足(HTTP 409)でもrunを完走させる異常系を含む。",
+  "mode": "sequential",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "category": {
+        "type": "string",
+        "description": "商品カテゴリ",
+        "default": "sensor"
+      },
+      "quantity": {
+        "type": "integer",
+        "description": "発注数量",
+        "default": 2
+      }
+    }
+  },
+  "steps": [
+    {
+      "id": "products",
+      "type": "api",
+      "name": "カテゴリで商品一覧を取得",
+      "connector": "api-demo",
+      "with": {
+        "operation": "listProducts",
+        "input": {
+          "category": "${{ input.category }}",
+          "limit": 10
+        }
+      }
+    },
+    {
+      "id": "stock",
+      "type": "foreach",
+      "name": "SKUごとに在庫照会",
+      "with": {
+        "items": "${{ steps.products.output.data.items }}",
+        "as": "p",
+        "maxConcurrency": 3,
+        "steps": [
+          {
+            "id": "inv",
+            "type": "api",
+            "connector": "api-demo",
+            "with": {
+              "operation": "getInventory",
+              "input": {
+                "sku": "${{ p.sku }}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "stats",
+      "type": "api",
+      "name": "全体集計",
+      "connector": "api-demo",
+      "with": {
+        "operation": "getStats",
+        "input": {}
+      }
+    },
+    {
+      "id": "order",
+      "type": "api",
+      "name": "先頭SKUで受注登録(在庫不足なら409を記録して継続)",
+      "connector": "api-demo",
+      "continueOnError": true,
+      "with": {
+        "operation": "createOrder",
+        "input": {
+          "sku": "${{ steps.products.output.data.items[0].sku }}",
+          "quantity": "${{ input.quantity }}",
+          "customer": "連携検証ラボ"
+        }
+      }
+    }
+  ],
+  "output": {
+    "商品件数": "${{ steps.products.output.data.count }}",
+    "在庫照会": "${{ steps.stock.output.data }}",
+    "欠品SKU": "${{ steps.stats.output.data.products.outOfStock }}",
+    "受注結果": "${{ steps.order.output.data }}",
+    "受注ステータス": "${{ steps.order.status }}",
+    "受注エラー": "${{ steps.order.error | default:なし }}"
+  }
+}

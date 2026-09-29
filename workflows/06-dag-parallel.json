@@ -1,0 +1,25 @@
+{
+  "id": "wf-dag-parallel",
+  "name": "06_DAG依存実行",
+  "description": "dependsOn による依存解決モード。独立した3つの取得を並列実行し、すべて揃ってから統合する。",
+  "mode": "dag",
+  "concurrency": 4,
+  "steps": [
+    { "id": "kb", "type": "mcp", "connector": "mcp-demo-stdio", "with": { "tool": "kb.search", "arguments": { "query": "オーケストレーション", "limit": 2 } } },
+    { "id": "time", "type": "mcp", "connector": "mcp-demo-stdio", "with": { "tool": "time.now", "arguments": { "timeZone": "Asia/Tokyo" } } },
+    { "id": "stats", "type": "api", "connector": "api-demo", "with": { "operation": "getStats", "input": {} } },
+    {
+      "id": "merge",
+      "type": "transform",
+      "dependsOn": ["kb", "time", "stats"],
+      "with": {
+        "value": {
+          "取得時刻": "${{ steps.time.output.data.local }}",
+          "ナレッジ件数": "${{ steps.kb.output.data.count }}",
+          "商品数": "${{ steps.stats.output.data.products.total }}"
+        }
+      }
+    }
+  ],
+  "output": "${{ steps.merge.output.data }}"
+}

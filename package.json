@@ -1,0 +1,25 @@
+{
+  "name": "ai-orchestration-lab",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "LLM / AI エージェント連携オーケストレーション検証システム (A2A / MCP / REST API)",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node server/src/index.ts",
+    "dev": "node --watch server/src/index.ts",
+    "samples": "node samples/launch-all.ts",
+    "test": "node --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "web:dev": "npm --prefix web run dev",
+    "web:build": "npm --prefix web run build",
+    "verify": "node tools/verify-all.ts",
+    "docs": "node tools/gen-docs.ts"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.2",
+    "@types/node": "^24.3.0"
+  }
+}
