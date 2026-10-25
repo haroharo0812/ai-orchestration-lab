@@ -1,0 +1,2588 @@
+{
+ "system": "AI連携オーケストレーション検証ラボ",
+ "doc": "システム仕様書",
+ "subtitle": "A2A・MCP (stdio / Streamable HTTP)・REST API と LLM を 1 つのワークフローに束ねて実行し、プロトコルの生フレームまで記録・検証するローカル環境",
+ "out": "../システム仕様書.pdf",
+ "cover": [
+  [
+   "版数",
+   "第 1.0 版"
+  ],
+  [
+   "発行日",
+   "2026-10-25"
+  ],
+  [
+   "対象",
+   "ai-orchestration-lab 1.0.0 (package.json)、Web UI ai-orchestration-lab-web 1.0.0"
+  ],
+  [
+   "動作環境",
+   "Windows 11 / Node.js 24 以上 (確認 24.18.0)、Microsoft Edge 等のブラウザー。外部サービス・API キーは不要"
+  ]
+ ],
+ "history": [
+  [
+   "第 1.0 版",
+   "2026-10-25",
+   "初版"
+  ]
+ ],
+ "chapters": [
+  {
+   "title": "システム概要",
+   "sections": [
+    {
+     "title": "目的",
+     "blocks": [
+      {
+       "p": "LLM・AI エージェントとの連携方式 (A2A・MCP・REST API) を実際に接続・実行し、何が出来て何が出来ないかを、プロトコルの生フレームと能力検証の結果として記録に残すこと。"
+      }
+     ]
+    },
+    {
+     "title": "対象業務・利用者・範囲",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "区分",
+         "内容"
+        ],
+        "widths": [
+         "25mm",
+         ""
+        ],
+        "rows": [
+         [
+          "対象業務",
+          "連携方式の技術検証、ワークフローの試作、LLM のツール選択の確認、検証結果の文書化"
+         ],
+         [
+          "利用者",
+          "ローカル PC で検証する技術者 (認証・利用者区別は無い)"
+         ],
+         [
+          "範囲内",
+          "4 種のコネクタ、能力の正規化、ワークフローエンジン (13 ステップ種別)、エージェントループ、生フレーム記録、能力検証 39 項目、A2A / MCP / REST としての外部公開、Web UI、起動停止バッチ、デモ連携先 3 種"
+         ],
+         [
+          "対象外",
+          "MCP のサーバー起点要求 (sampling・roots・elicitation)、A2A プッシュ通知、OAuth 2.0、多数 run の負荷試験、利用者認証、127.0.0.1 以外での待ち受け"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "前提",
+     "blocks": [
+      {
+       "ul": [
+        "本体の実行時依存ライブラリはゼロ (Node.js 24 の node:sqlite・node:http・TypeScript の型ストリップ実行)。npm install は型検査用。",
+        "秘匿値は config に直書きせず tokenEnv / apiKeyEnv で環境変数名を指定する。",
+        "擬似モデル llm-local はキーワード一致の決定論的実装であり、実モデルの判断能力とは異なる。"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "システム構成",
+   "sections": [
+    {
+     "title": "構成図",
+     "blocks": [
+      {
+       "diagram": "<svg xmlns='http://www.w3.org/2000/svg' width='680' height='330' viewBox='0 0 680 330' font-family='Yu Gothic UI' font-size='12'>\n<rect x='10' y='10' width='150' height='230' rx='6' fill='#fbf5ea' stroke='#b89a62'/><text x='20' y='30' font-weight='bold'>連携先 (呼ぶ側)</text>\n<text x='20' y='55' font-size='11'>LLM: mock / ollama /</text><text x='20' y='70' font-size='11'>  openai / anthropic</text><text x='20' y='95' font-size='11'>MCP: stdio (子プロセス)</text><text x='20' y='110' font-size='11'>  Streamable HTTP :4101</text><text x='20' y='135' font-size='11'>A2A: デモ :4102</text><text x='20' y='160' font-size='11'>REST: デモ :4103</text><text x='20' y='175' font-size='11'>  (OpenAPI 付き)</text><text x='20' y='200' font-size='11'>外部の MCP / A2A /</text><text x='20' y='215' font-size='11'>REST も登録可</text>\n<rect x='180' y='10' width='150' height='110' rx='6' fill='#eef7f2' stroke='#6f9e86'/><text x='190' y='30' font-weight='bold'>コネクタ層</text><text x='190' y='52' font-size='11'>プロトコル差を吸収し</text><text x='190' y='68' font-size='11'>UnifiedCapability に正規化</text><text x='190' y='90' font-size='11'>registry.ts</text>\n<rect x='180' y='130' width='150' height='110' rx='6' fill='#eef7f2' stroke='#6f9e86'/><text x='190' y='150' font-weight='bold'>エンジン</text><text x='190' y='172' font-size='11'>逐次 / DAG / 分岐 / 並列</text><text x='190' y='188' font-size='11'>反復 / サブWF / 再試行</text><text x='190' y='204' font-size='11'>エージェントループ</text><text x='190' y='220' font-size='11'>能力検証 (probes)</text>\n<rect x='350' y='10' width='150' height='230' rx='6' fill='#eef3fa' stroke='#7a93b8'/><text x='360' y='30' font-weight='bold'>公開層 (呼ばれる側) :4100</text><text x='360' y='55' font-size='11'>管理 REST API /api/*</text><text x='360' y='75' font-size='11'>A2A サーバー /a2a</text><text x='360' y='90' font-size='11'>  Agent Card</text><text x='360' y='110' font-size='11'>MCP サーバー /mcp</text><text x='360' y='130' font-size='11'>Web UI (web/dist)</text><text x='360' y='150' font-size='11'>SSE 配信</text><text x='360' y='175' font-size='11'>node:http 上の自作ルーター</text>\n<rect x='520' y='10' width='150' height='230' rx='6' fill='#f3f4f6' stroke='#8a929c'/><text x='530' y='30' font-weight='bold'>利用者・外部</text><text x='530' y='55' font-size='11'>ブラウザー (React 19)</text><text x='530' y='75' font-size='11'>A2A クライアント</text><text x='530' y='95' font-size='11'>MCP クライアント</text><text x='530' y='115' font-size='11'>任意のシステム (REST)</text><text x='530' y='140' font-size='11'>バッチ / lab.ps1</text>\n<rect x='10' y='260' width='660' height='60' rx='6' fill='#fff' stroke='#8a929c'/><text x='20' y='282' font-weight='bold'>記録層 (recorder.ts) → data/lab.db (node:sqlite, WAL)</text><text x='20' y='302' font-size='11'>connectors / capabilities / workflows / runs / run_steps / frames / probe_runs / probe_results / notes / a2a_tasks</text>\n<line x1='160' y1='65' x2='180' y2='65' stroke='#555'/><line x1='255' y1='120' x2='255' y2='130' stroke='#555'/><line x1='330' y1='185' x2='350' y2='185' stroke='#555'/><line x1='500' y1='100' x2='520' y2='100' stroke='#555'/><line x1='255' y1='240' x2='255' y2='260' stroke='#555'/><line x1='425' y1='240' x2='425' y2='260' stroke='#555'/></svg>",
+       "cap": "全体構成",
+       "desc": "左の連携先をコネクタ層が正規化し、エンジンがワークフローとして実行する。本システムは右側に対して A2A / MCP / REST / Web UI を公開する。記録層はすべての層の送受信を SQLite に残す。"
+      }
+     ]
+    },
+    {
+     "title": "技術スタック",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "層",
+         "採用",
+         "版"
+        ],
+        "widths": [
+         "30mm",
+         "80mm",
+         ""
+        ],
+        "rows": [
+         [
+          "実行基盤",
+          "Node.js (TypeScript 直接実行、型ストリップ)",
+          ">=24.0.0 (確認 24.18.0)"
+         ],
+         [
+          "HTTP",
+          "node:http 上の自作ルーター (SSE・静的配信・CORS)",
+          "-"
+         ],
+         [
+          "データストア",
+          "node:sqlite (DatabaseSync、WAL、外部キー有効)",
+          "Node.js 同梱"
+         ],
+         [
+          "型検査",
+          "typescript / @types/node",
+          "^5.9.2 / ^24.3.0"
+         ],
+         [
+          "Web UI",
+          "React / react-dom / Vite / @vitejs/plugin-react",
+          "^19.1.0 / ^19.1.0 / ^7.1.0 / ^5.0.0"
+         ],
+         [
+          "テスト",
+          "node:test",
+          "Node.js 同梱"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "フォルダー構成",
+     "blocks": [
+      {
+       "code": "ai-orchestration-lab/\n  server/src/index.ts          起動 (start)\n  server/src/connectors/       mcp (client/transport/connector) a2a (client/types/connector) api llm (mock/ollama/openai/anthropic)\n  server/src/core/             registry engine agentloop recorder workflows workflow-types\n  server/src/expose/           a2a-server mcp-server\n  server/src/probes/           catalog engine-probes runner\n  server/src/api/              routes report\n  server/src/db/               schema.sql db seed\n  server/src/util/             http jsonrpc template schema logger errors ids\n  samples/                     mcp-demo a2a-demo rest-demo launch-all\n  web/                         React 19 + Vite (src/pages 8 画面、dist が配信される)\n  workflows/                   01〜06 の定義 JSON\n  tests/                       node:test 5 ファイル\n  tools/                       lab.ps1 make-shortcuts.ps1 verify-all.ts gen-docs.ts\n  start-lab.bat stop-lab.bat status-lab.bat\n  data/                        lab.db と各種ログ\n  docs/                        設計書.html 検証レポート.md"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "機能仕様",
+   "sections": [
+    {
+     "title": "機能一覧",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "ID",
+         "機能",
+         "主な実装"
+        ],
+        "widths": [
+         "16mm",
+         "62mm",
+         ""
+        ],
+        "rows": [
+         [
+          "F-01",
+          "連携先の登録・更新・削除・有効切替",
+          "core/registry.ts、api/routes.ts"
+         ],
+         [
+          "F-02",
+          "疎通確認 (個別・全件)",
+          "Connector.healthCheck"
+         ],
+         [
+          "F-03",
+          "能力の取得と正規化 (個別・全件)",
+          "Connector.discover"
+         ],
+         [
+          "F-04",
+          "能力の単発実行",
+          "registry.invoke"
+         ],
+         [
+          "F-05",
+          "ワークフローの保存・検証・削除・ファイル取込",
+          "core/workflows.ts"
+         ],
+         [
+          "F-06",
+          "ワークフロー実行 (同期 / SSE / 保存せず実行)",
+          "core/engine.ts"
+         ],
+         [
+          "F-07",
+          "エージェントループ",
+          "core/agentloop.ts"
+         ],
+         [
+          "F-08",
+          "実行とフレームの記録・照会",
+          "core/recorder.ts"
+         ],
+         [
+          "F-09",
+          "能力検証とマトリクス",
+          "probes/*"
+         ],
+         [
+          "F-10",
+          "検証メモ",
+          "api/routes.ts (notes)"
+         ],
+         [
+          "F-11",
+          "Markdown レポート・JSON エクスポート",
+          "api/report.ts"
+         ],
+         [
+          "F-12",
+          "A2A サーバーとしての公開",
+          "expose/a2a-server.ts"
+         ],
+         [
+          "F-13",
+          "MCP サーバーとしての公開",
+          "expose/mcp-server.ts"
+         ],
+         [
+          "F-14",
+          "Web UI",
+          "web/src"
+         ],
+         [
+          "F-15",
+          "デモ連携先 (MCP / A2A / REST)",
+          "samples/*"
+         ],
+         [
+          "F-16",
+          "起動・停止・状態確認・一括検証・文書生成",
+          "*.bat、tools/*"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "連携方式ごとの処理",
+     "blocks": [
+      {
+       "h3": "A2A (仕様 0.3.x)"
+      },
+      {
+       "table": {
+        "head": [
+         "段階",
+         "実装",
+         "備考"
+        ],
+        "widths": [
+         "20mm",
+         "55mm",
+         ""
+        ],
+        "rows": [
+         [
+          "発見",
+          "GET /.well-known/agent-card.json",
+          "失敗時は agent.json にフォールバック (cardUrl で指定も可)"
+         ],
+         [
+          "依頼",
+          "message/send",
+          "TextPart + DataPart。metadata.skillId でスキル指定"
+         ],
+         [
+          "逐次受信",
+          "message/stream (SSE)",
+          "status-update / artifact-update"
+         ],
+         [
+          "追跡",
+          "tasks/get",
+          "終了状態または input-required までポーリング"
+         ],
+         [
+          "取消",
+          "tasks/cancel",
+          "終了済みは -32002 TaskNotCancelable"
+         ],
+         [
+          "結果",
+          "artifacts → status.message",
+          "本文は TextPart のみ連結、構造化値は DataPart"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "Agent Card の skills には JSON Schema が無いため、共通入力スキーマ {text (必須), data, taskId, contextId, stream} を合成して能力化する。汎用スキル message も追加する。"
+      },
+      {
+       "h3": "MCP (仕様 2025-06-18)"
+      },
+      {
+       "ul": [
+        "stdio: 子プロセスを起動し、改行区切り JSON でやり取りする (command・args・env・cwd・inheritEnv。.cmd/.bat は shell 経由)。inheritEnv=false なら PATH と SystemRoot だけを渡す。",
+        "Streamable HTTP: POST url (accept: application/json, text/event-stream)。Mcp-Session-Id でセッションを維持し、終了時に DELETE する。",
+        "initialize → notifications/initialized → tools/list・tools/call・resources/list・resources/read・prompts/list・prompts/get・ping。capabilities に無い機能は問い合わせない。",
+        "structuredContent をステップ出力の data に取り出す。isError は例外ではなく結果として扱う。"
+       ]
+      },
+      {
+       "h3": "REST API"
+      },
+      {
+       "ul": [
+        "OpenAPI 3.x の paths から operation を生成 (path / query / requestBody を JSON Schema 化)。config.operations[] による手動定義、汎用の request 能力 (method / path / query / body 直接指定) もある。",
+        "認証 bearer / apiKey / basic / query、値は tokenEnv の環境変数 (直書きの token も使えるが能力検証で不合格)。",
+        "5xx とネットワークエラーのみ config.retries 回まで再試行。4xx は isError として返しステップ失敗にする。入力は JSON Schema で事前検証する。",
+        "リクエスト / レスポンスを全件記録し、Authorization 等の認証系ヘッダーは *** にマスクする。"
+       ]
+      },
+      {
+       "h3": "LLM"
+      },
+      {
+       "table": {
+        "head": [
+         "provider",
+         "エンドポイント",
+         "用途"
+        ],
+        "widths": [
+         "22mm",
+         "45mm",
+         ""
+        ],
+        "rows": [
+         [
+          "mock",
+          "通信なし",
+          "決定論的な擬似モデル (mock-1 / mock-json)。キー不要でツール選択ループを検証"
+         ],
+         [
+          "ollama",
+          "POST /api/chat",
+          "ローカル実モデル"
+         ],
+         [
+          "openai",
+          "POST /v1/chat/completions",
+          "OpenAI / LM Studio / vLLM など互換"
+         ],
+         [
+          "anthropic",
+          "POST /v1/messages",
+          "tool_use / tool_result を共通型へ相互変換"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "プロバイダ差は ChatRequest / ChatResponse に吸収し、ツール呼び出しは toolCalls[]、使用量は usage に正規化する。"
+      }
+     ]
+    },
+    {
+     "title": "能力の正規化",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "連携先",
+         "取得元",
+         "能力種別",
+         "能力名"
+        ],
+        "widths": [
+         "20mm",
+         "40mm",
+         "22mm",
+         ""
+        ],
+        "rows": [
+         [
+          "MCP",
+          "tools/list",
+          "tool",
+          "ツール名 (例 kb.search)"
+         ],
+         [
+          "MCP",
+          "resources/list",
+          "resource",
+          "resource:<uri>"
+         ],
+         [
+          "MCP",
+          "prompts/list",
+          "prompt",
+          "prompt:<名前>"
+         ],
+         [
+          "A2A",
+          "Agent Card の skills",
+          "skill",
+          "スキル ID (+汎用 message)"
+         ],
+         [
+          "REST API",
+          "OpenAPI / 手動定義",
+          "operation",
+          "operationId (+汎用 request)"
+         ],
+         [
+          "LLM",
+          "プロバイダ",
+          "model",
+          "chat と model:<名前>"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "LLM にツールとして渡すときは <connectorId>__<能力名> を ^[a-zA-Z0-9_-]{1,64}$ に正規化する (64 文字超はハッシュ付与)。LLM 自身 (model) とリソースは自動ツール化の対象外。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "画面仕様",
+   "sections": [
+    {
+     "title": "画面一覧",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "画面 ID",
+         "画面",
+         "ファイル",
+         "主に使う API"
+        ],
+        "widths": [
+         "16mm",
+         "28mm",
+         "32mm",
+         ""
+        ],
+        "rows": [
+         [
+          "W-00",
+          "共通 (サイドバー)",
+          "App.tsx、components/ui.tsx",
+          "GET /api/overview"
+         ],
+         [
+          "W-01",
+          "ダッシュボード",
+          "pages/Dashboard.tsx",
+          "GET /api/overview、POST /api/connectors/health-all・discover-all"
+         ],
+         [
+          "W-02",
+          "連携先",
+          "pages/Connectors.tsx",
+          "GET/POST/PUT/DELETE /api/connectors、/health、/discover、/invoke、GET /api/capabilities"
+         ],
+         [
+          "W-03",
+          "能力カタログ",
+          "pages/Capabilities.tsx",
+          "GET /api/capabilities"
+         ],
+         [
+          "W-04",
+          "ワークフロー",
+          "pages/Workflows.tsx",
+          "GET/POST /api/workflows、/reload、POST /api/workflows/{id}/stream"
+         ],
+         [
+          "W-05",
+          "エージェント試行",
+          "pages/Playground.tsx",
+          "GET /api/agent/tools、POST /api/agent/run"
+         ],
+         [
+          "W-06",
+          "実行記録",
+          "pages/Runs.tsx",
+          "GET /api/runs、/api/runs/{id}"
+         ],
+         [
+          "W-07",
+          "能力検証",
+          "pages/Verification.tsx",
+          "GET /api/probes/matrix、POST /api/probes/stream、/api/report"
+         ],
+         [
+          "W-08",
+          "検証メモ",
+          "pages/Notes.tsx",
+          "GET/POST/DELETE /api/notes"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "画面イメージと全項目・画面遷移は機能説明書を参照。API 呼び出しは web/src/lib/api.ts に集約され、SSE は streamPost で受ける。"
+      }
+     ]
+    },
+    {
+     "title": "入力の検証規則",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "画面 / API",
+         "項目",
+         "規則"
+        ],
+        "widths": [
+         "30mm",
+         "35mm",
+         ""
+        ],
+        "rows": [
+         [
+          "W-02 / POST /api/connectors",
+          "name・kind",
+          "必須。kind は llm / mcp / a2a / api"
+         ],
+         [
+          "W-02",
+          "設定 (JSON)",
+          "JSON として解析できること"
+         ],
+         [
+          "W-02 / invoke",
+          "capability",
+          "必須。入力は能力の JSON Schema で検証"
+         ],
+         [
+          "W-04 / workflows",
+          "定義",
+          "validateWorkflow (ステップ ID・種別・DAG の循環依存など) に通ること"
+         ],
+         [
+          "W-05 / agent/run",
+          "prompt",
+          "必須。有効な LLM コネクタが必要。最大反復 1〜10"
+         ],
+         [
+          "W-08 / notes",
+          "title",
+          "必須"
+         ],
+         [
+          "共通",
+          "JSON 入力欄",
+          "構文エラーを表示し、有効なときだけ値を使う"
+         ]
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "データ仕様",
+   "sections": [
+    {
+     "title": "データベース概要",
+     "blocks": [
+      {
+       "p": "data/lab.db (SQLite、環境変数 DB_PATH で変更可、:memory: も可)。起動時に schema.sql を実行して表を作る (CREATE TABLE IF NOT EXISTS)。PRAGMA journal_mode=WAL、foreign_keys=ON。日時は ISO 8601 文字列、構造化データは JSON 文字列で保存する。全 10 テーブル。"
+      },
+      {
+       "table": {
+        "head": [
+         "テーブル",
+         "内容"
+        ],
+        "widths": [
+         "35mm",
+         ""
+        ],
+        "rows": [
+         [
+          "connectors",
+          "連携先の定義と疎通状態"
+         ],
+         [
+          "capabilities",
+          "連携先から発見した能力"
+         ],
+         [
+          "workflows",
+          "ワークフロー定義"
+         ],
+         [
+          "runs",
+          "実行 (run)"
+         ],
+         [
+          "run_steps",
+          "実行の 1 ステップ"
+         ],
+         [
+          "frames",
+          "プロトコル生フレーム (検証の中核)"
+         ],
+         [
+          "probe_runs",
+          "能力検証の実行"
+         ],
+         [
+          "probe_results",
+          "能力検証の結果"
+         ],
+         [
+          "notes",
+          "検証メモ"
+         ],
+         [
+          "a2a_tasks",
+          "A2A サーバーとして受け付けたタスク"
+         ]
+        ]
+       }
+      },
+      {
+       "h3": "関係"
+      },
+      {
+       "ul": [
+        "connectors 1 — n capabilities (削除で連鎖削除)",
+        "runs 1 — n run_steps (連鎖削除)",
+        "runs / run_steps 1 — n frames (列で関連。外部キー制約なし)",
+        "probe_runs 1 — n probe_results (連鎖削除)",
+        "a2a_tasks.run_id → runs.id (外部キー制約なし)",
+        "notes.subject_id は subject_type に応じて各表の ID を指す"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "connectors (連携先の定義と疎通状態)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "列",
+         "型",
+         "NULL・キー・既定",
+         "説明"
+        ],
+        "widths": [
+         "42mm",
+         "18mm",
+         "50mm",
+         ""
+        ],
+        "rows": [
+         [
+          "id",
+          "TEXT",
+          "PK",
+          "連携先 ID"
+         ],
+         [
+          "name",
+          "TEXT",
+          "NOT NULL",
+          "名称"
+         ],
+         [
+          "kind",
+          "TEXT",
+          "NOT NULL, CHECK (llm/mcp/a2a/api)",
+          "種別"
+         ],
+         [
+          "enabled",
+          "INTEGER",
+          "NOT NULL 既定 1",
+          "有効"
+         ],
+         [
+          "config_json",
+          "TEXT",
+          "NOT NULL",
+          "接続設定 (平文)"
+         ],
+         [
+          "description",
+          "TEXT",
+          "NOT NULL 既定 ''",
+          "説明"
+         ],
+         [
+          "last_status",
+          "TEXT",
+          "NOT NULL 既定 unknown",
+          "unknown / up / down"
+         ],
+         [
+          "last_error",
+          "TEXT",
+          "",
+          "前回エラー"
+         ],
+         [
+          "last_checked_at",
+          "TEXT",
+          "",
+          "最終確認日時"
+         ],
+         [
+          "created_at / updated_at",
+          "TEXT",
+          "NOT NULL",
+          "作成・更新日時"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "capabilities (連携先から発見した能力)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "列",
+         "型",
+         "NULL・キー・既定",
+         "説明"
+        ],
+        "widths": [
+         "42mm",
+         "18mm",
+         "50mm",
+         ""
+        ],
+        "rows": [
+         [
+          "id",
+          "TEXT",
+          "PK",
+          "能力 ID"
+         ],
+         [
+          "connector_id",
+          "TEXT",
+          "NOT NULL, FK connectors (CASCADE)",
+          "連携先"
+         ],
+         [
+          "kind",
+          "TEXT",
+          "NOT NULL",
+          "tool / resource / prompt / skill / operation / model"
+         ],
+         [
+          "name",
+          "TEXT",
+          "NOT NULL",
+          "能力名"
+         ],
+         [
+          "title / description",
+          "TEXT",
+          "NOT NULL 既定 ''",
+          "表題・説明"
+         ],
+         [
+          "input_schema / output_schema",
+          "TEXT",
+          "",
+          "JSON Schema"
+         ],
+         [
+          "meta_json",
+          "TEXT",
+          "",
+          "メタ情報"
+         ],
+         [
+          "discovered_at",
+          "TEXT",
+          "NOT NULL",
+          "取得日時"
+         ],
+         [
+          "(制約)",
+          "",
+          "UNIQUE (connector_id, kind, name)、索引 ix_cap_connector",
+          ""
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "workflows (ワークフロー定義)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "列",
+         "型",
+         "NULL・キー・既定",
+         "説明"
+        ],
+        "widths": [
+         "42mm",
+         "18mm",
+         "50mm",
+         ""
+        ],
+        "rows": [
+         [
+          "id",
+          "TEXT",
+          "PK",
+          "ワークフロー ID"
+         ],
+         [
+          "name",
+          "TEXT",
+          "NOT NULL",
+          "名称"
+         ],
+         [
+          "description",
+          "TEXT",
+          "NOT NULL 既定 ''",
+          "説明"
+         ],
+         [
+          "definition_json",
+          "TEXT",
+          "NOT NULL",
+          "定義"
+         ],
+         [
+          "version",
+          "INTEGER",
+          "NOT NULL 既定 1",
+          "版"
+         ],
+         [
+          "source",
+          "TEXT",
+          "NOT NULL 既定 ui",
+          "ui / file / api"
+         ],
+         [
+          "created_at / updated_at",
+          "TEXT",
+          "NOT NULL",
+          "作成・更新日時"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "runs (実行 (run))",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "列",
+         "型",
+         "NULL・キー・既定",
+         "説明"
+        ],
+        "widths": [
+         "42mm",
+         "18mm",
+         "50mm",
+         ""
+        ],
+        "rows": [
+         [
+          "id",
+          "TEXT",
+          "PK",
+          "run ID"
+         ],
+         [
+          "workflow_id",
+          "TEXT",
+          "",
+          "ワークフロー ID"
+         ],
+         [
+          "workflow_name",
+          "TEXT",
+          "NOT NULL",
+          "名称"
+         ],
+         [
+          "status",
+          "TEXT",
+          "NOT NULL",
+          "running / succeeded / failed / canceled"
+         ],
+         [
+          "trigger",
+          "TEXT",
+          "NOT NULL 既定 manual",
+          "manual / api / a2a / mcp / schedule (能力検証の run は probe)"
+         ],
+         [
+          "input_json / output_json / error_json",
+          "TEXT",
+          "",
+          "入力・出力・エラー"
+         ],
+         [
+          "started_at",
+          "TEXT",
+          "NOT NULL",
+          "開始"
+         ],
+         [
+          "finished_at",
+          "TEXT",
+          "",
+          "終了"
+         ],
+         [
+          "duration_ms",
+          "INTEGER",
+          "",
+          "所要"
+         ],
+         [
+          "step_count",
+          "INTEGER",
+          "NOT NULL 既定 0",
+          "ステップ数"
+         ],
+         [
+          "token_in / token_out",
+          "INTEGER",
+          "NOT NULL 既定 0",
+          "トークン"
+         ],
+         [
+          "(索引)",
+          "",
+          "ix_runs_started (started_at DESC)",
+          ""
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "run_steps (実行の 1 ステップ)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "列",
+         "型",
+         "NULL・キー・既定",
+         "説明"
+        ],
+        "widths": [
+         "42mm",
+         "18mm",
+         "50mm",
+         ""
+        ],
+        "rows": [
+         [
+          "id",
+          "TEXT",
+          "PK",
+          "ステップ実行 ID"
+         ],
+         [
+          "run_id",
+          "TEXT",
+          "NOT NULL, FK runs (CASCADE)",
+          "run"
+         ],
+         [
+          "seq",
+          "INTEGER",
+          "NOT NULL",
+          "順序"
+         ],
+         [
+          "step_id / step_type",
+          "TEXT",
+          "NOT NULL",
+          "ステップ ID・種別"
+         ],
+         [
+          "connector_id",
+          "TEXT",
+          "",
+          "連携先"
+         ],
+         [
+          "status",
+          "TEXT",
+          "NOT NULL",
+          "running / succeeded / failed / skipped"
+         ],
+         [
+          "attempt",
+          "INTEGER",
+          "NOT NULL 既定 1",
+          "試行回数"
+         ],
+         [
+          "input_json / output_json / error_json",
+          "TEXT",
+          "",
+          "入出力・エラー"
+         ],
+         [
+          "token_in / token_out",
+          "INTEGER",
+          "NOT NULL 既定 0",
+          "トークン"
+         ],
+         [
+          "started_at",
+          "TEXT",
+          "NOT NULL",
+          "開始"
+         ],
+         [
+          "finished_at",
+          "TEXT",
+          "",
+          "終了"
+         ],
+         [
+          "duration_ms",
+          "INTEGER",
+          "",
+          "所要"
+         ],
+         [
+          "(索引)",
+          "",
+          "ix_steps_run (run_id, seq)",
+          ""
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "frames (プロトコル生フレーム (検証の中核))",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "列",
+         "型",
+         "NULL・キー・既定",
+         "説明"
+        ],
+        "widths": [
+         "42mm",
+         "18mm",
+         "50mm",
+         ""
+        ],
+        "rows": [
+         [
+          "id",
+          "TEXT",
+          "PK",
+          "フレーム ID"
+         ],
+         [
+          "run_id / run_step_id",
+          "TEXT",
+          "",
+          "紐づく run / ステップ (疎通確認・能力取得は NULL)"
+         ],
+         [
+          "connector_id",
+          "TEXT",
+          "",
+          "連携先"
+         ],
+         [
+          "protocol",
+          "TEXT",
+          "NOT NULL",
+          "mcp / a2a / http / llm (engine も記録される)"
+         ],
+         [
+          "transport",
+          "TEXT",
+          "NOT NULL 既定 ''",
+          "stdio / streamable-http / http / sse"
+         ],
+         [
+          "direction",
+          "TEXT",
+          "NOT NULL",
+          "out / in"
+         ],
+         [
+          "method / summary",
+          "TEXT",
+          "NOT NULL 既定 ''",
+          "メソッド・要約"
+         ],
+         [
+          "payload_json",
+          "TEXT",
+          "NOT NULL",
+          "生データ (認証情報はマスク)"
+         ],
+         [
+          "duration_ms",
+          "INTEGER",
+          "",
+          "所要"
+         ],
+         [
+          "created_at",
+          "TEXT",
+          "NOT NULL",
+          "記録日時"
+         ],
+         [
+          "(索引)",
+          "",
+          "ix_frames_run (run_id, created_at)、ix_frames_conn (connector_id, created_at DESC)",
+          ""
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "probe_runs (能力検証の実行)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "列",
+         "型",
+         "NULL・キー・既定",
+         "説明"
+        ],
+        "widths": [
+         "42mm",
+         "18mm",
+         "50mm",
+         ""
+        ],
+        "rows": [
+         [
+          "id",
+          "TEXT",
+          "PK",
+          "検証実行 ID"
+         ],
+         [
+          "target",
+          "TEXT",
+          "NOT NULL 既定 all",
+          "対象"
+         ],
+         [
+          "started_at",
+          "TEXT",
+          "NOT NULL",
+          "開始"
+         ],
+         [
+          "finished_at",
+          "TEXT",
+          "",
+          "終了"
+         ],
+         [
+          "passed / failed / skipped",
+          "INTEGER",
+          "NOT NULL 既定 0",
+          "件数"
+         ],
+         [
+          "summary_json",
+          "TEXT",
+          "",
+          "要約"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "probe_results (能力検証の結果)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "列",
+         "型",
+         "NULL・キー・既定",
+         "説明"
+        ],
+        "widths": [
+         "42mm",
+         "18mm",
+         "50mm",
+         ""
+        ],
+        "rows": [
+         [
+          "id",
+          "TEXT",
+          "PK",
+          "結果 ID"
+         ],
+         [
+          "probe_run_id",
+          "TEXT",
+          "NOT NULL, FK probe_runs (CASCADE)",
+          "検証実行"
+         ],
+         [
+          "connector_id",
+          "TEXT",
+          "",
+          "連携先 (engine は NULL)"
+         ],
+         [
+          "connector_kind",
+          "TEXT",
+          "NOT NULL 既定 ''",
+          "種別"
+         ],
+         [
+          "probe_id / category / title",
+          "TEXT",
+          "NOT NULL",
+          "検証項目"
+         ],
+         [
+          "status",
+          "TEXT",
+          "NOT NULL",
+          "pass / fail / skip"
+         ],
+         [
+          "detail",
+          "TEXT",
+          "NOT NULL 既定 ''",
+          "判定理由"
+         ],
+         [
+          "evidence_json",
+          "TEXT",
+          "",
+          "根拠"
+         ],
+         [
+          "duration_ms",
+          "INTEGER",
+          "",
+          "所要"
+         ],
+         [
+          "created_at",
+          "TEXT",
+          "NOT NULL",
+          "記録日時"
+         ],
+         [
+          "(索引)",
+          "",
+          "ix_probe_results_run",
+          ""
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "notes (検証メモ)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "列",
+         "型",
+         "NULL・キー・既定",
+         "説明"
+        ],
+        "widths": [
+         "42mm",
+         "18mm",
+         "50mm",
+         ""
+        ],
+        "rows": [
+         [
+          "id",
+          "TEXT",
+          "PK",
+          "メモ ID"
+         ],
+         [
+          "subject_type",
+          "TEXT",
+          "NOT NULL 既定 general",
+          "general / connector / run / workflow / probe"
+         ],
+         [
+          "subject_id",
+          "TEXT",
+          "",
+          "対象 ID"
+         ],
+         [
+          "title",
+          "TEXT",
+          "NOT NULL",
+          "表題"
+         ],
+         [
+          "body / tags",
+          "TEXT",
+          "NOT NULL 既定 ''",
+          "本文・タグ"
+         ],
+         [
+          "verdict",
+          "TEXT",
+          "NOT NULL 既定 info",
+          "info / works / limited / unsupported"
+         ],
+         [
+          "created_at / updated_at",
+          "TEXT",
+          "NOT NULL",
+          "作成・更新日時"
+         ],
+         [
+          "(索引)",
+          "",
+          "ix_notes_subject (subject_type, subject_id)",
+          ""
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "a2a_tasks (A2A サーバーとして受け付けたタスク)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "列",
+         "型",
+         "NULL・キー・既定",
+         "説明"
+        ],
+        "widths": [
+         "42mm",
+         "18mm",
+         "50mm",
+         ""
+        ],
+        "rows": [
+         [
+          "id",
+          "TEXT",
+          "PK",
+          "タスク ID"
+         ],
+         [
+          "context_id",
+          "TEXT",
+          "NOT NULL",
+          "コンテキスト ID"
+         ],
+         [
+          "state",
+          "TEXT",
+          "NOT NULL",
+          "タスク状態"
+         ],
+         [
+          "run_id / skill_id",
+          "TEXT",
+          "",
+          "実行した run・スキル"
+         ],
+         [
+          "history_json / artifacts_json",
+          "TEXT",
+          "NOT NULL 既定 '[]'",
+          "履歴・成果物"
+         ],
+         [
+          "status_json",
+          "TEXT",
+          "NOT NULL 既定 '{}'",
+          "状態"
+         ],
+         [
+          "created_at / updated_at",
+          "TEXT",
+          "NOT NULL",
+          "作成・更新日時"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "ワークフロー定義ファイル (workflows/*.json)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "項目",
+         "内容"
+        ],
+        "widths": [
+         "30mm",
+         ""
+        ],
+        "rows": [
+         [
+          "id / name / description",
+          "識別子・名称・説明"
+         ],
+         [
+          "mode",
+          "sequential (逐次 + 分岐) / dag (dependsOn で依存解決 + 並列)"
+         ],
+         [
+          "concurrency",
+          "dag の同時実行数"
+         ],
+         [
+          "inputSchema",
+          "入力の JSON Schema (default は実行入力に反映)"
+         ],
+         [
+          "vars",
+          "初期変数 (テンプレート可)"
+         ],
+         [
+          "steps[]",
+          "ステップ定義 (次表)"
+         ],
+         [
+          "output",
+          "最終出力の組み立て (テンプレート可。省略時は最後のステップ出力)"
+         ],
+         [
+          "expose",
+          "a2a {skillId, tags, examples} / mcp {toolName}"
+         ],
+         [
+          "metadata",
+          "任意"
+         ]
+        ]
+       }
+      },
+      {
+       "table": {
+        "head": [
+         "ステップ項目",
+         "内容"
+        ],
+        "widths": [
+         "30mm",
+         ""
+        ],
+        "rows": [
+         [
+          "id / type / name",
+          "ID・種別 (llm / agent / mcp / a2a / api / capability / transform / branch / parallel / foreach / wait / workflow / assert)・名称"
+         ],
+         [
+          "connector",
+          "連携先 ID"
+         ],
+         [
+          "when",
+          "条件。偽ならスキップ"
+         ],
+         [
+          "dependsOn",
+          "dag の先行ステップ"
+         ],
+         [
+          "retry",
+          "{max, delayMs, backoff}"
+         ],
+         [
+          "timeoutMs",
+          "連携先呼び出しの時間切れ"
+         ],
+         [
+          "continueOnError",
+          "失敗を記録して継続"
+         ],
+         [
+          "with",
+          "種別ごとのパラメーター (テンプレート展開)"
+         ]
+        ]
+       }
+      },
+      {
+       "table": {
+        "head": [
+         "ファイル",
+         "名称 / モード / ステップ数",
+         "内容"
+        ],
+        "widths": [
+         "36mm",
+         "50mm",
+         ""
+        ],
+        "rows": [
+         [
+          "01-mcp-basic.json",
+          "01_MCPツール基本 / sequential / 8",
+          "MCP ツールを stdio と HTTP で呼び比べ、検索結果で分岐"
+         ],
+         [
+          "02-api-openapi.json",
+          "02_REST API連携 / sequential / 4",
+          "OpenAPI の operation、foreach で在庫照会、在庫不足 409 を continueOnError で継続"
+         ],
+         [
+          "03-a2a-delegation.json",
+          "03_A2Aタスク委譲 / sequential / 9",
+          "翻訳・要約を並列委譲、リスク評価、スコアで 3 分岐、ストリーミングとポーリング"
+         ],
+         [
+          "04-agent-tooluse.json",
+          "04_エージェント自律ツール利用 / sequential / 2",
+          "LLM に全能力を渡してモデルに選ばせる"
+         ],
+         [
+          "05-cross-protocol.json",
+          "05_3プロトコル横断レポート / sequential / 9",
+          "MCP + REST を並列取得 → LLM 統合 → A2A リスク評価 → 分岐 → レポート"
+         ],
+         [
+          "06-dag-parallel.json",
+          "06_DAG依存実行 / dag / 4",
+          "dependsOn による依存解決と並列"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "保存先とログ",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "ファイル",
+         "内容"
+        ],
+        "widths": [
+         "45mm",
+         ""
+        ],
+        "rows": [
+         [
+          "data/lab.db (+ -wal / -shm)",
+          "データベース"
+         ],
+         [
+          "data/server.log / server.err.log",
+          "本体の標準出力・エラー (バッチ・lab.ps1 起動時)"
+         ],
+         [
+          "data/samples.log / samples.err.log",
+          "デモ連携先のログ"
+         ],
+         [
+          "data/launcher.log、%TEMP%/ai-lab-launcher.log",
+          "起動バッチの経過"
+         ],
+         [
+          "docs/検証レポート.md、docs/設計書.html",
+          "verify-all.ts / gen-docs.ts の出力"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "ログの形式は「HH:MM:SS.mmm レベル [スコープ] メッセージ 追加情報 (JSON、2000 文字まで)」。LOG_LEVEL (debug / info / warn / error、既定 info) で絞る。warn 以上は標準エラー。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "外部インターフェース",
+   "sections": [
+    {
+     "title": "管理 REST API (/api)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "メソッド",
+         "パス",
+         "用途 (入力 → 出力)"
+        ],
+        "widths": [
+         "18mm",
+         "62mm",
+         ""
+        ],
+        "rows": [
+         [
+          "GET",
+          "/api/health",
+          "→ {status, startedAt, now}"
+         ],
+         [
+          "GET",
+          "/api/overview",
+          "ダッシュボード用の集計 (連携先・能力・ワークフロー数・直近 run 10 件・合計・直近検証・公開 URL)"
+         ],
+         [
+          "GET",
+          "/api/connectors[?kind]",
+          "連携先一覧 (config は秘匿値マスク)"
+         ],
+         [
+          "GET",
+          "/api/connectors/{id}",
+          "連携先と能力"
+         ],
+         [
+          "POST",
+          "/api/connectors",
+          "{id?, name, kind, description?, config?, enabled?} → 登録"
+         ],
+         [
+          "PUT",
+          "/api/connectors/{id}",
+          "更新 (enabled など)"
+         ],
+         [
+          "DELETE",
+          "/api/connectors/{id}",
+          "削除"
+         ],
+         [
+          "POST",
+          "/api/connectors/{id}/health",
+          "疎通確認 → {ok, detail, latencyMs, info}"
+         ],
+         [
+          "POST",
+          "/api/connectors/{id}/discover",
+          "能力の再取得 → {items}"
+         ],
+         [
+          "POST",
+          "/api/connectors/discover-all",
+          "全件 → {results[{connectorId, count, error?}]}"
+         ],
+         [
+          "POST",
+          "/api/connectors/health-all",
+          "全件の疎通確認"
+         ],
+         [
+          "POST",
+          "/api/connectors/{id}/invoke",
+          "{capability, input?, timeoutMs?} → {text, data, raw, isError?, usage?, durationMs}"
+         ],
+         [
+          "GET",
+          "/api/capabilities[?connectorId&kind&connectorKind]",
+          "能力カタログ"
+         ],
+         [
+          "GET",
+          "/api/workflows",
+          "ワークフロー一覧"
+         ],
+         [
+          "GET",
+          "/api/workflows/{id}",
+          "1 件"
+         ],
+         [
+          "POST / PUT",
+          "/api/workflows[/{id}]",
+          "定義を検証して保存 (source=api)"
+         ],
+         [
+          "DELETE",
+          "/api/workflows/{id}",
+          "削除"
+         ],
+         [
+          "POST",
+          "/api/workflows/validate",
+          "→ {valid, issues[]}"
+         ],
+         [
+          "POST",
+          "/api/workflows/reload",
+          "workflows/ を再取込"
+         ],
+         [
+          "POST",
+          "/api/workflows/{id}/run",
+          "{input?} → WorkflowRunResult (trigger=api)"
+         ],
+         [
+          "POST",
+          "/api/workflows/{id}/stream",
+          "SSE: step.start / step.end / step.skip … と result / error"
+         ],
+         [
+          "POST",
+          "/api/workflows/run-adhoc",
+          "{definition, input?} → 保存せず実行"
+         ],
+         [
+          "GET",
+          "/api/runs[?limit&offset]",
+          "実行一覧 (既定 50 件)"
+         ],
+         [
+          "GET",
+          "/api/runs/{id}",
+          "{run, steps, frames}"
+         ],
+         [
+          "GET",
+          "/api/frames[?connectorId&protocol&limit]",
+          "フレーム検索 (既定 100 件)"
+         ],
+         [
+          "GET",
+          "/api/probes/catalog",
+          "検証項目の一覧"
+         ],
+         [
+          "POST",
+          "/api/probes/run",
+          "{target?, refresh?} → 検証の要約"
+         ],
+         [
+          "POST",
+          "/api/probes/stream",
+          "SSE: probe / summary / error"
+         ],
+         [
+          "GET",
+          "/api/probes/runs[/{id}]",
+          "検証実行の一覧 (30 件) / 1 件"
+         ],
+         [
+          "GET",
+          "/api/probes/matrix",
+          "能力マトリクス {probes, rows}"
+         ],
+         [
+          "GET",
+          "/api/agent/tools[?connectorKind]",
+          "LLM に渡すツール定義"
+         ],
+         [
+          "POST",
+          "/api/agent/run",
+          "{llmConnectorId?, prompt, system?, tools?, maxIterations? (既定 4), responseFormat?, model?} → 回答・ツール呼び出し記録"
+         ],
+         [
+          "GET / POST",
+          "/api/notes",
+          "メモ一覧 (subjectType / subjectId で絞込、最大 200) / 登録 {title, body?, subjectType?, subjectId?, tags?, verdict?}"
+         ],
+         [
+          "PUT / DELETE",
+          "/api/notes/{id}",
+          "更新 / 削除"
+         ],
+         [
+          "GET",
+          "/api/report[?format=json]",
+          "Markdown レポート (text/markdown)"
+         ],
+         [
+          "GET",
+          "/api/export",
+          "全データの JSON (config はマスク)"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "エラーは HttpError (400 / 404 など) として JSON で返す。全応答に CORS ヘッダー (access-control-allow-origin: *、mcp-session-id を expose) を付ける。web/dist があれば / で静的配信し、無ければ / で案内 JSON を返す。"
+      }
+     ]
+    },
+    {
+     "title": "A2A サーバー (/a2a)",
+     "blocks": [
+      {
+       "ul": [
+        "GET /.well-known/agent-card.json と /.well-known/agent.json: 全ワークフローを skills として列挙。capabilities = {streaming: true, pushNotifications: false, stateTransitionHistory: true}。",
+        "POST /a2a (JSON-RPC 2.0): message/send・tasks/get・tasks/cancel。message/stream または accept が text/event-stream なら SSE で返す。",
+        "tasks/pushNotificationConfig/* などは未対応 (MethodNotFound / -32003)。受け付けたタスクは a2a_tasks に保存する。",
+        "メッセージからワークフロー入力への写像: ①DataPart があればそれ ②text など本文らしい項目へ本文 ③文字列項目が 1 つで既定値が無ければそこへ ④それ以外はスキーマの既定値。"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "MCP サーバー (/mcp)",
+     "blocks": [
+      {
+       "ul": [
+        "Streamable HTTP。initialize (serverInfo: ai-orchestration-lab 1.0.0、capabilities: tools.listChanged・resources.listChanged・logging)・notifications/initialized・ping・tools/list・tools/call・resources/list・resources/read。",
+        "ツール: run_* (各ワークフロー。説明にステップ数とモード)、lab_list_capabilities {connectorKind?}、lab_invoke_capability {connectorId, capability, input}、lab_verification_matrix。",
+        "リソース: lab://capabilities (能力一覧)、lab://verification (能力検証マトリクス)、ほか実行記録。",
+        "sampling/createMessage・roots/list・elicitation などサーバー起点の要求は未対応 (-32601)。"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "デモ連携先 (samples)",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "連携先",
+         "ポート",
+         "提供内容"
+        ],
+        "widths": [
+         "30mm",
+         "16mm",
+         ""
+        ],
+        "rows": [
+         [
+          "mcp-demo (server.ts)",
+          "4101 / stdio",
+          "ツール calc.evaluate・echo.delay・fail.always・kb.search・text.summarize・time.now、リソース kb://doc/ 5 件、プロンプト incident-review。--http --port で HTTP 版"
+         ],
+         [
+          "a2a-demo (agent.ts)",
+          "4102",
+          "スキル translate-ja-en・summarize・risk-assess・slow-report・need-input (+message)"
+         ],
+         [
+          "rest-demo (api.ts)",
+          "4103",
+          "GET /health・/openapi.json・/products (category・keyword)・/products/{sku}・/inventory/{sku}・/orders・/orders/{id}・/stats・/flaky、POST /orders (在庫不足 409)・/flaky/reset"
+         ],
+         [
+          "launch-all.ts",
+          "-",
+          "HTTP 版の 3 種をまとめて起動 (MCP_DEMO_PORT・A2A_DEMO_PORT・REST_DEMO_PORT)"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "コマンドライン",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "コマンド",
+         "内容"
+        ],
+        "widths": [
+         "60mm",
+         ""
+        ],
+        "rows": [
+         [
+          "npm start / npm run dev",
+          "node server/src/index.ts (--watch)"
+         ],
+         [
+          "npm run samples",
+          "デモ連携先の起動"
+         ],
+         [
+          "npm test",
+          "node --test tests/*.test.ts"
+         ],
+         [
+          "npm run typecheck",
+          "tsc --noEmit"
+         ],
+         [
+          "npm run web:dev / web:build",
+          "Vite 開発サーバー (4200、API は 4100 へプロキシ) / ビルド"
+         ],
+         [
+          "npm run verify [baseUrl]",
+          "tools/verify-all.ts (既定 http://127.0.0.1:4100)"
+         ],
+         [
+          "npm run docs",
+          "tools/gen-docs.ts"
+         ],
+         [
+          "tools/lab.ps1 start|stop|restart|status",
+          "PowerShell 版の起動停止"
+         ],
+         [
+          "tools/make-shortcuts.ps1 [-AsAdmin] [-Remove]",
+          "デスクトップのショートカット作成・削除"
+         ]
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "処理仕様",
+   "sections": [
+    {
+     "title": "ワークフローエンジン",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "種別",
+         "必須パラメーター",
+         "内容"
+        ],
+        "widths": [
+         "20mm",
+         "38mm",
+         ""
+        ],
+        "rows": [
+         [
+          "llm",
+          "connector",
+          "テキスト生成 (prompt / system / messages / model / temperature / maxTokens / responseFormat=json)"
+         ],
+         [
+          "agent",
+          "connector",
+          "LLM + 連携先能力のツール利用ループ (tools / maxIterations / toolChoice / toolTimeoutMs)"
+         ],
+         [
+          "mcp",
+          "connector, with.tool",
+          "MCP ツール / リソース / プロンプトの実行"
+         ],
+         [
+          "a2a",
+          "connector, with.text",
+          "A2A スキルへの委譲 (skill / data / taskId / contextId / stream)"
+         ],
+         [
+          "api",
+          "connector, with.operation",
+          "REST operation (request のとき method / path / query / body)"
+         ],
+         [
+          "capability",
+          "with.capability",
+          "能力 ID を直接指定"
+         ],
+         [
+          "transform",
+          "with.value",
+          "テンプレートで値を組み立てる"
+         ],
+         [
+          "branch",
+          "with.cases",
+          "条件分岐。goto で遷移、__end__ で終了、default"
+         ],
+         [
+          "parallel",
+          "with.branches",
+          "ブランチの並列実行"
+         ],
+         [
+          "foreach",
+          "with.items, with.steps",
+          "反復 (as、maxConcurrency)"
+         ],
+         [
+          "workflow",
+          "with.workflow",
+          "サブワークフロー (ネスト上限 3)"
+         ],
+         [
+          "wait / assert",
+          "-",
+          "待機 / 条件検証"
+         ]
+        ]
+       }
+      },
+      {
+       "ul": [
+        "sequential: 上から順に実行し branch の goto で移動。dag: dependsOn で依存解決し、循環依存は実行前に検知、concurrency で同時実行数を制限。",
+        "when が偽なら skipped を記録して続行。retry はステップ単位 (コネクタ内の再試行とは独立した二層)。continueOnError は失敗を記録して継続。",
+        "各ステップの output は {text, data, meta}。run の usage はトークンの合計。"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "テンプレートと条件式",
+     "blocks": [
+      {
+       "code": "\"${{ input.category }}\"                        入力値\n\"${{ steps.fetch.output.data.items[0].sku }}\"  前ステップ出力 (配列添字可)\n\"${{ steps.a.output.text | json }}\"            パイプ\n\"${{ vars.作成者 }}\" / \"${{ run.id }}\"        変数・実行メタ\nsteps.risk.output.data.score >= 0.7 && input.lang == 'ja'"
+      },
+      {
+       "ul": [
+        "パイプ: json / pretty / upper / lower / trim / length / first / last / join / default / number。",
+        "演算子: == != > >= < <= contains startsWith endsWith matches in、&& || と括弧。eval を使わない再帰下降パーサーで評価し、日本語のプロパティ名に対応する。",
+        "文字列全体がちょうど 1 個のプレースホルダーなら型を保った値を返し、前後に文字がある・複数あるときは文字列化して連結する。未設定は空文字と同一視する。"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "エージェントループ",
+     "blocks": [
+      {
+       "ul": [
+        "選択条件に合う能力を集めて LLM のツール定義に変換する → LLM に会話とツールを渡す → ツール呼び出しが返れば入力を JSON Schema で検証して連携先を実行し、結果を role=tool で返す → 呼び出しが無くなるか反復上限まで繰り返す。",
+        "上限に達しても本文が空なら、ツール無しで最終回答を 1 回だけ求める。各ツール呼び出しは run のサブステップとして記録する。",
+        "擬似モデル mock: ①rules の正規表現に一致すればそのツール ②未呼び出しツールの関連度が閾値 (既定 0.18、llm-local は 0.15、2 巡目以降は 3 倍) を超えればツール呼び出し (最大 2 巡) ③それ以外はツール結果と発話から要約 (または JSON) を返す。"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "能力検証",
+     "blocks": [
+      {
+       "p": "検証項目は MCP 9・A2A 9・REST API 7・LLM 4・オーケストレーション機能 10 の計 39 種 (probes/catalog.ts と engine-probes.ts)。連携先ごとに実行し、pass (実際に実行して期待どおり)・fail (期待と異なる・失敗)・skip (機能が宣言されていない・前提が無い) で記録する。"
+      },
+      {
+       "p": "2026-10-25 の撮影用環境での結果は 48 判定中 合格 47・不合格 0・対象外 1 (api-demo の api.authRecorded。デモ API が認証なしのため) で、README 記載 (2026-09-22) と同じである。"
+      },
+      {
+       "table": {
+        "head": [
+         "対象",
+         "検証項目 ID"
+        ],
+        "widths": [
+         "28mm",
+         ""
+        ],
+        "rows": [
+         [
+          "MCP",
+          "mcp.initialize, mcp.tools.list, mcp.tools.schema, mcp.tools.call, mcp.tools.structured, mcp.tools.errorPath, mcp.resources, mcp.prompts, mcp.transport"
+         ],
+         [
+          "A2A",
+          "a2a.agentCard, a2a.skills, a2a.message.send, a2a.structuredOutput, a2a.streaming, a2a.tasks.get, a2a.tasks.cancel, a2a.multiturn, a2a.errors"
+         ],
+         [
+          "REST API",
+          "api.health, api.openapi, api.operations, api.call, api.errorPath, api.retry, api.authRecorded"
+         ],
+         [
+          "LLM",
+          "llm.chat, llm.json, llm.toolUse, llm.usage"
+         ],
+         [
+          "エンジン",
+          "engine.sequential, engine.condition, engine.branch, engine.parallel, engine.foreach, engine.retry, engine.continueOnError, engine.dag, engine.crossProtocol, engine.recording"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "title": "記録とマスク",
+     "blocks": [
+      {
+       "p": "すべての送受信を Trace.emit で frames に保存する (run に紐づかない疎通確認・能力取得も記録)。API 応答・エクスポートでは config の apiKey / token / password / secret / authorization を *** にし、HTTP の認証系ヘッダーは記録時に *** にする。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "非機能",
+   "sections": [
+    {
+     "title": "非機能要件",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "観点",
+         "内容"
+        ],
+        "widths": [
+         "28mm",
+         ""
+        ],
+        "rows": [
+         [
+          "性能",
+          "単一プロセス。撮影時の実測で同梱ワークフローは 44 ms〜1.38 秒 (03 は A2A のストリーミングを含む)"
+         ],
+         [
+          "セキュリティ",
+          "127.0.0.1 のみで待ち受け。認証・権限は無い。秘匿値は環境変数参照を前提とし、記録とAPI応答はマスクするが config は DB に平文保存。CORS は全許可"
+         ],
+         [
+          "入力検証",
+          "JSON Schema による事前検証 (能力入力・ワークフロー入力)、ワークフロー定義の検証、条件式は eval 不使用"
+         ],
+         [
+          "ログ",
+          "レベル付きの標準出力 / 標準エラー。バッチ起動時は data/*.log、起動経過は launcher.log に二重出力"
+         ],
+         [
+          "エラー処理",
+          "コネクタ内の再試行 (REST の 5xx など) とステップの retry の二層。continueOnError で部分失敗を許容。MCP の isError は結果として伝播"
+         ],
+         [
+          "可用性",
+          "起動ウィンドウから切り離して起動するため、ウィンドウを閉じても停止しない。停止は stop-lab.bat (ポートで判定して taskkill)"
+         ],
+         [
+          "依存",
+          "本体の実行時依存ライブラリはゼロ"
+         ]
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "設定",
+   "sections": [
+    {
+     "title": "環境変数と既定の連携先",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "環境変数",
+         "既定",
+         "用途"
+        ],
+        "widths": [
+         "40mm",
+         "45mm",
+         ""
+        ],
+        "rows": [
+         [
+          "PORT",
+          "4100",
+          "本体のポート"
+         ],
+         [
+          "MCP_DEMO_PORT / A2A_DEMO_PORT / REST_DEMO_PORT",
+          "4101 / 4102 / 4103",
+          "デモ連携先のポート (本体の既定連携先 URL にも使う)"
+         ],
+         [
+          "DB_PATH",
+          "data/lab.db",
+          "データベース"
+         ],
+         [
+          "LOG_LEVEL",
+          "info",
+          "ログレベル"
+         ],
+         [
+          "OPENAI_API_KEY / ANTHROPIC_API_KEY",
+          "(未設定)",
+          "実モデルの鍵 (値は記載しない)。apiKeyEnv で変数名を変更可"
+         ],
+         [
+          "(任意) tokenEnv で指定した変数",
+          "-",
+          "REST API などの認証値"
+         ]
+        ]
+       }
+      },
+      {
+       "table": {
+        "head": [
+         "連携先 ID",
+         "種別",
+         "有効",
+         "主な設定"
+        ],
+        "widths": [
+         "28mm",
+         "12mm",
+         "12mm",
+         ""
+        ],
+        "rows": [
+         [
+          "llm-local",
+          "llm",
+          "有効",
+          "provider=mock、model=mock-1、toolThreshold=0.15、rules=[在庫|inventory|商品 → api-demo__listProducts]"
+         ],
+         [
+          "llm-ollama",
+          "llm",
+          "無効",
+          "baseUrl=http://localhost:11434、model=llama3.1"
+         ],
+         [
+          "llm-openai",
+          "llm",
+          "無効",
+          "baseUrl=https://api.openai.com/v1、apiKeyEnv=OPENAI_API_KEY、model=gpt-4o-mini"
+         ],
+         [
+          "llm-anthropic",
+          "llm",
+          "無効",
+          "apiKeyEnv=ANTHROPIC_API_KEY、model=claude-sonnet-5、maxTokens=2048"
+         ],
+         [
+          "mcp-demo-stdio",
+          "mcp",
+          "有効",
+          "transport=stdio、command=node 実行ファイル、args=[samples/mcp-demo/server.ts]、timeoutMs=30000、probe=time.now"
+         ],
+         [
+          "mcp-demo-http",
+          "mcp",
+          "有効",
+          "transport=streamable-http、url=http://127.0.0.1:4101/mcp"
+         ],
+         [
+          "a2a-demo",
+          "a2a",
+          "有効",
+          "baseUrl=http://127.0.0.1:4102、timeoutMs=40000、auth=none、probe=risk-assess"
+         ],
+         [
+          "api-demo",
+          "api",
+          "有効",
+          "baseUrl=:4103、openapiUrl=/openapi.json、healthPath=/health、retries=3、timeoutMs=20000、probe=getStats / retryPath=/flaky"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "既定の連携先は初回起動時に登録され、既存があれば変更しない。workflows/*.json は起動時に取り込む。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "ビルド・配置・運用",
+   "sections": [
+    {
+     "title": "手順",
+     "blocks": [
+      {
+       "code": "npm install                    # 型定義のみ (実行には不要)\nnpm --prefix web install\nnpm --prefix web run build     # web/dist を本体が配信\nstart-lab.bat                  # 起動 (または node samples/launch-all.ts と node server/src/index.ts)\nnode tools/verify-all.ts       # 疎通 → 全 WF → 能力検証 → docs 出力\nstop-lab.bat                   # 停止"
+      },
+      {
+       "ul": [
+        "インストーラーは無い。デスクトップのショートカットは tools\\make-shortcuts.ps1 で作る。",
+        "バックアップ対象は data/lab.db (WAL ファイルを含む) と workflows/。",
+        "起動に失敗したら data\\launcher.log・data\\server.log を確認する。"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "テスト",
+   "sections": [
+    {
+     "title": "テストの構成",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "ファイル",
+         "件数",
+         "内容"
+        ],
+        "widths": [
+         "40mm",
+         "14mm",
+         ""
+        ],
+        "rows": [
+         [
+          "tests/template.test.ts",
+          "21",
+          "テンプレート・条件式 (eval 不使用の検証を含む)"
+         ],
+         [
+          "tests/schema.test.ts",
+          "14",
+          "JSON Schema 検証、JSON-RPC 行分割、SSE パーサー"
+         ],
+         [
+          "tests/connectors.test.ts",
+          "33",
+          "MCP (stdio / HTTP)・A2A・REST・LLM の各コネクタをデモ連携先に対して実行"
+         ],
+         [
+          "tests/engine.test.ts",
+          "23",
+          "制御構造・異常系・プロトコル横断・エージェントループ"
+         ],
+         [
+          "tests/integration.test.ts",
+          "25",
+          "本体を起動し、管理 API・A2A 公開・MCP 公開・能力検証・レポートを通しで確認"
+         ]
+        ]
+       }
+      },
+      {
+       "p": "合計 116 件 (node:test。件数はコードの test 定義から数えた)。README には 2026-09-22 時点で 116 件全件成功とある。本書作成時はテストを再実行していない (撮影用に起動・検証した本体で、能力検証 47 合格 / 0 不合格 / 1 対象外を確認した)。tests/helpers.ts は共通の起動補助。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "制約事項・既知の課題",
+   "sections": [
+    {
+     "title": "制約",
+     "blocks": [
+      {
+       "ul": [
+        "MCP のサーバー起点要求 (sampling/createMessage・roots/list・elicitation) は未対応 (-32601)。",
+        "A2A のプッシュ通知 (tasks/pushNotificationConfig/*) は未対応 (-32003)。",
+        "認証は Bearer / API キー / Basic (と query) のみ。OAuth 2.0 は未実装。",
+        "擬似モデル llm-local はキーワード一致の決定論的実装。連携の質の評価には実モデルへの切り替えが必要。",
+        "認証情報のマスクは記録時と API 応答で行い、config 自体は DB に平文で保存される。",
+        "単一プロセスで、多数の run を並行させる負荷試験は範囲外。",
+        "管理者で起動した場合、非管理者の lab.ps1 stop では止められない。"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "ソースファイル一覧",
+   "appendix": true,
+   "sections": [
+    {
+     "title": "ファイルごとの役割",
+     "blocks": [
+      {
+       "table": {
+        "head": [
+         "ファイル",
+         "行数",
+         "役割"
+        ],
+        "widths": [
+         "62mm",
+         "12mm",
+         ""
+        ],
+        "rows": [
+         [
+          "server/src/index.ts",
+          "92",
+          "起動・ルート登録・静的配信・終了処理"
+         ],
+         [
+          "server/src/api/routes.ts",
+          "374",
+          "管理 REST API"
+         ],
+         [
+          "server/src/api/report.ts",
+          "191",
+          "Markdown レポート"
+         ],
+         [
+          "server/src/connectors/types.ts",
+          "96",
+          "共通型 (UnifiedCapability・Trace・Connector)"
+         ],
+         [
+          "server/src/connectors/mcp/client.ts / transport.ts / connector.ts",
+          "266 / 218 / 153",
+          "MCP クライアント・stdio / HTTP・コネクタ"
+         ],
+         [
+          "server/src/connectors/a2a/client.ts / types.ts / connector.ts",
+          "208 / 154 / 212",
+          "A2A クライアント・型・コネクタ"
+         ],
+         [
+          "server/src/connectors/api/connector.ts",
+          "365",
+          "REST / OpenAPI コネクタ"
+         ],
+         [
+          "server/src/connectors/llm/connector.ts / types.ts",
+          "158 / 75",
+          "LLM コネクタ・共通型"
+         ],
+         [
+          "server/src/connectors/llm/mock.ts / ollama.ts / openai.ts / anthropic.ts",
+          "293 / 109 / 132 / 121",
+          "各プロバイダ"
+         ],
+         [
+          "server/src/core/registry.ts",
+          "237",
+          "連携先と能力の管理"
+         ],
+         [
+          "server/src/core/engine.ts",
+          "479",
+          "オーケストレーションエンジン"
+         ],
+         [
+          "server/src/core/agentloop.ts",
+          "286",
+          "エージェントループ"
+         ],
+         [
+          "server/src/core/recorder.ts",
+          "193",
+          "run・step・frame の記録と照会"
+         ],
+         [
+          "server/src/core/workflows.ts / workflow-types.ts",
+          "132 / 142",
+          "定義の保存・検証・取込 / 型"
+         ],
+         [
+          "server/src/expose/a2a-server.ts / mcp-server.ts",
+          "303 / 221",
+          "A2A / MCP サーバーとしての公開"
+         ],
+         [
+          "server/src/probes/catalog.ts / engine-probes.ts / runner.ts",
+          "545 / 240 / 175",
+          "検証項目・実行・マトリクス"
+         ],
+         [
+          "server/src/db/schema.sql / db.ts / seed.ts",
+          "162 / 88 / 124",
+          "スキーマ・接続・既定の連携先"
+         ],
+         [
+          "server/src/util/http.ts / jsonrpc.ts / template.ts / schema.ts",
+          "198 / 173 / 240 / 138",
+          "ルーター・JSON-RPC・テンプレート・JSON Schema"
+         ],
+         [
+          "server/src/util/logger.ts / errors.ts / ids.ts",
+          "37 / 40 / 18",
+          "ログ・エラー型・ID / 日時"
+         ],
+         [
+          "samples/mcp-demo/server.ts / a2a-demo/agent.ts / rest-demo/api.ts / launch-all.ts",
+          "377 / 307 / 190 / 41",
+          "デモ連携先"
+         ],
+         [
+          "web/src/App.tsx / main.tsx / lib/api.ts / components/ui.tsx",
+          "69 / 8 / 224 / 93",
+          "UI の骨格・API 呼び出し・共通部品"
+         ],
+         [
+          "web/src/pages/*.tsx",
+          "1,326",
+          "8 画面"
+         ],
+         [
+          "tools/verify-all.ts / gen-docs.ts / lab.ps1 / make-shortcuts.ps1",
+          "87 / 545 / 68 / 71",
+          "一括検証・設計書生成・起動停止・ショートカット"
+         ],
+         [
+          "tests/*.ts",
+          "1,269",
+          "テスト 5 ファイル + helpers"
+         ],
+         [
+          "start-lab.bat / stop-lab.bat / status-lab.bat",
+          "-",
+          "起動・停止・状態確認"
+         ]
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
